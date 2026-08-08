@@ -1,0 +1,42 @@
+name = "agenticrail-mcp"
+main = "worker.js"
+compatibility_date = "2026-04-17"
+
+# Public MCP server — meant to be reachable, unlike the internal gate/core.
+# For initial testing this stays on workers.dev; go-live flips to the custom
+# route below (needs a `mcp` DNS record on the agenticrail.nz zone first).
+workers_dev = true
+
+[vars]
+DEMO_KEY = "DEMO-AGENTICRAIL-PUBLIC-2026"
+
+# Service bindings — required because mcp.agenticrail.nz is on-zone, so a plain
+# fetch() to api/report.agenticrail.nz would be a same-zone loopback (CF 1002).
+# These hit the SAME public /v1/evaluate and /report handlers, no internal bypass.
+[[services]]
+binding = "WRAPPER"
+service = "agenticrail-wrapper"
+environment = "production"
+
+[[services]]
+binding = "REPORT"
+service = "slp8-report"
+environment = "production"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+# ── Custom domain: provisions DNS + route + TLS for mcp.agenticrail.nz ───────
+[[routes]]
+pattern = "mcp.agenticrail.nz"
+custom_domain = true
+
+# After this deploys clean and mcp.agenticrail.nz resolves, deploy the discovery
+# card at website/agenticrail_web/.well-known/mcp/server-card.json (already
+# written). workers_dev stays true so the testing URL keeps working too.
+
+# NOTE: this worker holds NO internal secrets. It calls the PUBLIC API
+# (api.agenticrail.nz / report.agenticrail.nz) exactly as an external user would.
+# The caller's AgenticRail key travels in the MCP request's Authorization header;
+# with none, the public demo key (above) is used.

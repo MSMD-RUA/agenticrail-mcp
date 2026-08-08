@@ -1,0 +1,486 @@
+/**
+ * agenticrail-mcp — Model Context Protocol server for AgenticRail.
+ *
+ * Exposes the live gate to any MCP client (Claude Code / Desktop, Cursor, …)
+ * as two tools:
+ *   - evaluate_step   → POST https://api.agenticrail.nz/v1/evaluate
+ *   - verify_receipt  → POST https://report.agenticrail.nz/report (format:json)
+ *
+ * ARCHITECTURE (deliberate):
+ *   This server is a thin PROTOCOL ADAPTER. It calls the same PUBLIC API a real
+ *   user calls — no service bindings to the internal gate, no internal secrets.
+ *   That means the tool logic here is completely decoupled from AgenticRail's
+ *   internals and from the MCP transport version: it is just two authenticated
+ *   HTTPS calls. (feedback_dogfood_as_real_user.)
+ *
+ *   The transport is STATELESS Streamable HTTP: every POST is self-contained,
+ *   no Mcp-Session-Id is issued or required, no server-side session state. This
+ *   is the forward-compatible shape for the MCP spec's stateless-core direction
+ *   (2026-07-28 release) — the part most likely to change is isolated to the
+ *   handful of lines in `handleRpc`, not the value-bearing tool calls.
+ *
+ * AUTH:
+ *   The caller's AgenticRail key rides in the Authorization: Bearer <key> header
+ *   ON THE MCP REQUEST and is forwarded to the public API. With no key, the
+ *   public demo key is used so any agent can try the gate with zero config
+ *   (demo sequences are auto-prefixed `demo-` by the wrapper).
+ */
+
+const API_EVALUATE = "https://api.agenticrail.nz/v1/evaluate";
+const API_REPORT = "https://report.agenticrail.nz/report";
+const PROTOCOL_VERSION = "2025-06-18";
+const SERVER_INFO = { name: "AgenticRail", version: "1.0.0" };
+
+const TOOLS = [
+  {
+    name: "evaluate_step",
+    description:
+      "Ask the AgenticRail gate to ALLOW or DENY a single step of an agent " +
+      "sequence BEFORE it runs. The gate is deterministic (same state+request " +
+      "→ same verdict) and enforces step order, replay protection (nonce), " +
+      "timestamp freshness, and sealing. A denied step must not be executed. " +
+      "Every decision is sealed into an Ed25519-signed, hash-chained receipt. " +
+      "Returns the decision (ALLOW/DENY/HALT), any reason codes, and receipt " +
+      "metadata. Use the demo key by sending no Authorization header, or send " +
+      "Authorization: Bearer <your-key>. " +
+      // ⚠️ ADDED 2026-08-07 AFTER A MODEL READ THE PREFIX AS A DEFECT. The first
+      // tool call ever made here by an LLM rather than a script reported back
+      // "Leaked Prefix: pg-test-001 appears as demo-mcp-pg-test-001". It is not
+      // a leak, it is how the anonymous MCP lane is counted, and it was not
+      // stated. An undocumented rewrite of a caller's own identifier reads as a
+      // bug to anyone careful enough to notice it.
+      "NOTE: an anonymous call has its sequence_id rewritten to " +
+      "'demo-mcp-<your id>'. This is intended, not a leak: it scopes the run to " +
+      "the public demo lane and is how anonymous MCP traffic is identified. " +
+      "Always reuse the sequence_id RETURNED in the response for later steps and " +
+      "for verify_receipt -- the id you sent will not resolve.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sequence_id: {
+          type: "string",
+          description:
+            "Stable identifier for this run of the sequence. Reuse it across " +
+            "every step of the same sequence. An anonymous call is rewritten to " +
+            "'demo-mcp-<your id>' and an authenticated demo call to " +
+            "'demo-<your id>'; take the id back from the response and use that " +
+            "one from then on. Give every run a fresh id: sealing is permanent, " +
+            "and on the shared demo lane a fixed id is shared with everyone else.",
+        },
+        step: {
+          type: "string",
+          description:
+            "The step being attempted, e.g. 'intake' or 'review_and_sign'. " +
+            "Must appear in step_order (for custom sequences) and must equal " +
+            "`function`.",
+        },
+        action_type: {
+          type: "string",
+          description:
+            "The action class for this step, e.g. CHECK_STATE, SELECT_NEXT_STEP, " +
+            "RECORD_RESULT, PAUSE_CYCLE. Must be permitted for the step.",
+        },
+        function: {
+          type: "string",
+          description: "Defaults to `step`. The rule step === function always holds.",
+        },
+        action: {
+          type: "string",
+          description: "Optional human-readable label for the action.",
+        },
+        inputs: {
+          type: "object",
+          description: "Optional free-form inputs recorded with the decision.",
+        },
+        step_order: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "The full ordered list of step names for a CUSTOM sequence. Send it " +
+            "on every call. Omit only if using AgenticRail's built-in MSMD spine.",
+        },
+        nonce: {
+          type: "string",
+          description:
+            "Optional unique-per-step UUID for replay protection. Generated " +
+            "automatically if omitted.",
+        },
+      },
+      required: ["sequence_id", "step", "action_type"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "verify_receipt",
+    description:
+      "Fetch the verification report for an AgenticRail sequence and report " +
+      "whether its receipt chain is intact. Demo- sequences need no key; other " +
+      "sequences need Authorization: Bearer <your-key>. Returns the " +
+      "verification_status (VERIFIED_INTACT / CHAIN_BROKEN / …) plus the " +
+      "per-receipt signature, chain-hash, and independent-archive checks. This " +
+      "is the same evidence a third party can verify offline against the " +
+      "published Ed25519 keys — no need to trust AgenticRail.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sequence_id: {
+          type: "string",
+          description: "The sequence to verify. Use a 'demo-' sequence for keyless verification.",
+        },
+      },
+      required: ["sequence_id"],
+      additionalProperties: false,
+    },
+  },
+];
+
+// ── Tool implementations (the version-independent core) ─────────────────────
+
+// On-zone (mcp.agenticrail.nz), a plain fetch() to api/report.agenticrail.nz is
+// a same-zone loopback Cloudflare rejects (error 1002/1042). So we call through
+// a SERVICE BINDING to the wrapper / report worker when available — the binding
+// hits the identical PUBLIC `/v1/evaluate` and `/report` handlers with identical
+// auth, just without the network hop. Off-zone (workers.dev) the binding is also
+// present; the public-fetch fallback keeps the code portable if it isn't.
+async function callBinding(binding, url, init) {
+  if (binding && typeof binding.fetch === "function") return binding.fetch(url, init);
+  return fetch(url, init);
+}
+
+// Anonymous MCP callers fall back to the public demo key, so in D1 they log as
+// client_id "demo" — identical to a curl, to the SDK, and to our own dogfooding.
+// D1 stores no IP or UA, and an MCP-originated call reaches the wrapper by
+// SERVICE BINDING so it never crosses the edge either. It was therefore
+// impossible to tell how much gate traffic arrived through this door.
+//
+// The wrapper prefixes a demo sequence with "demo-" ONLY if it is not already
+// prefixed (src/index.ts:582), so a sequence that arrives as "demo-mcp-..."
+// passes through untouched and lands in D1's sequence_id column intact.
+// That separates the lane with no wrapper change, no schema change, and no
+// effect on the isDemo logic that gates rate limiting and the shared secret.
+//
+// Keyed callers are left alone: they have their own client_id already.
+const MCP_DEMO_PREFIX = "demo-mcp-";
+
+function tagDemoSequence(sequenceId, isDemoKey) {
+  if (!isDemoKey || typeof sequenceId !== "string") return sequenceId;
+  if (sequenceId.startsWith(MCP_DEMO_PREFIX)) return sequenceId;   // already tagged
+  // Strip a caller-supplied "demo-" first so we never produce "demo-demo-mcp-".
+  const bare = sequenceId.startsWith("demo-") ? sequenceId.slice(5) : sequenceId;
+  return MCP_DEMO_PREFIX + bare;
+}
+
+async function callEvaluate(args, bearer, env, isDemoKey) {
+  const payload = {
+    sequence_id: tagDemoSequence(args.sequence_id, isDemoKey),
+    step: args.step,
+    function: args.function ?? args.step,
+    action_type: args.action_type,
+    action: args.action ?? `run ${args.function ?? args.step}`,
+    inputs: args.inputs ?? {},
+    nonce: args.nonce ?? crypto.randomUUID(),
+    ts_ms: Date.now(),
+  };
+  if (Array.isArray(args.step_order)) payload.step_order = args.step_order;
+
+  const res = await callBinding(env.WRAPPER, API_EVALUATE, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${bearer}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = { raw: text }; }
+  return { httpStatus: res.status, body: json };
+}
+
+async function callVerify(args, bearer, isDemoKey, env) {
+  const body = { sequence_id: args.sequence_id, format: "json" };
+  // A real key is passed in the report body; demo- sequences need none.
+  if (!isDemoKey) body.key = bearer;
+
+  const res = await callBinding(env.REPORT, API_REPORT, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = { raw: text }; }
+  return { httpStatus: res.status, body: json };
+}
+
+async function runTool(name, args, env, bearer, isDemoKey) {
+  if (name === "evaluate_step") {
+    const r = await callEvaluate(args, bearer, env, isDemoKey);
+    return toolText(r);
+  }
+  if (name === "verify_receipt") {
+    const r = await callVerify(args, bearer, isDemoKey, env);
+    return toolText(r);
+  }
+  return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
+}
+
+function toolText(result) {
+  const isError = result.httpStatus >= 400;
+  return {
+    isError,
+    content: [{ type: "text", text: JSON.stringify(result.body, null, 2) }],
+  };
+}
+
+// ── JSON-RPC / MCP dispatch (the transport shell — the patchable part) ───────
+
+function rpcResult(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+function rpcError(id, code, message) {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+async function handleRpc(msg, env, bearer, isDemoKey) {
+  const { id, method, params } = msg;
+
+  switch (method) {
+    case "initialize":
+      return rpcResult(id, {
+        protocolVersion: params?.protocolVersion || PROTOCOL_VERSION,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions:
+          "AgenticRail is a deterministic sequence-enforcement gate. Use " +
+          "evaluate_step BEFORE running each step of an agent sequence and do " +
+          "not run a step the gate DENYs. Use verify_receipt to prove a " +
+          "sequence's receipt chain is intact.",
+      });
+
+    case "tools/list":
+      return rpcResult(id, { tools: TOOLS });
+
+    case "tools/call": {
+      const name = params?.name;
+      const args = params?.arguments || {};
+      if (!name) return rpcError(id, -32602, "Missing tool name");
+      try {
+        const out = await runTool(name, args, env, bearer, isDemoKey);
+        return rpcResult(id, out);
+      } catch (e) {
+        return rpcResult(id, {
+          isError: true,
+          content: [{ type: "text", text: `Tool error: ${e && e.message ? e.message : String(e)}` }],
+        });
+      }
+    }
+
+    case "ping":
+      return rpcResult(id, {});
+
+    default:
+      // Notifications (method starting with "notifications/") carry no id and
+      // need no response; the caller handles the 202 for those.
+      return rpcError(id ?? null, -32601, `Method not found: ${method}`);
+  }
+}
+
+// ── HTTP layer ───────────────────────────────────────────────────────────────
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "content-type, authorization, mcp-session-id, mcp-protocol-version, accept",
+  "Access-Control-Max-Age": "86400",
+};
+
+function bearerFrom(request, env) {
+  const h = request.headers.get("authorization") || "";
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  if (m && m[1].trim()) return { key: m[1].trim(), isDemo: false };
+  return { key: env.DEMO_KEY || "DEMO-AGENTICRAIL-PUBLIC-2026", isDemo: true };
+}
+
+function sseResponse(obj) {
+  const body = `event: message\ndata: ${JSON.stringify(obj)}\n\n`;
+  return new Response(body, {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", ...CORS },
+  });
+}
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...CORS },
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS });
+    }
+
+    // A tiny landing page for humans / discovery probes on GET — at "/" ONLY.
+    //
+    // Until 2026-07-24 this answered EVERY path with 200 + this card, because it
+    // never looked at url.pathname. The body was always harmless, but credential
+    // scanners read a 200 on /.env, /stripe/.env, /%2f%2eaws%2fcredentials,
+    // /appsettings.Production.json etc. as "this host answers, keep going" — and
+    // the 24h probe log showed exactly that (one scanner alone accounted for 1,216
+    // of 2,347 requests). Unknown paths now 404. That also makes
+    // /.well-known/oauth-protected-resource correctly 404 (RFC 9728: absent means
+    // the resource is not OAuth-protected, which is true — auth here is a bearer
+    // key forwarded to the public API, not OAuth).
+    if (request.method === "GET") {
+      // robots.txt — this host had none until 2026-08-04, so it 404'd, and the
+      // pourewa answer-lane logged AI agents asking for it as an unmet demand
+      // signal. Every other host in the zone states a posture on purpose
+      // (agenticrail.nz open, report open because it IS the verification
+      // off-ramp, api and dashboard Disallow all). This one stated nothing.
+      //
+      // The posture is OPEN, matching agenticrail.nz: being found and listed by
+      // MCP directories is the entire point of publishing this server. There is
+      // simply very little to find — every GET path except "/" and this file
+      // returns 404 by design, and the real interface is POST / JSON-RPC, which
+      // no crawler speaks. Saying so plainly is more useful than a blanket
+      // Disallow, which would tell the directories not to read the card.
+      if (url.pathname === "/robots.txt") {
+        return new Response(
+          [
+            "# AgenticRail MCP server — mcp.agenticrail.nz",
+            "# Model Context Protocol, stateless Streamable HTTP.",
+            "# The interface is POST / (JSON-RPC). There is nothing to crawl:",
+            "# every GET path except / and this file returns 404 by design.",
+            "# The discovery card at / and the server card under /.well-known/",
+            "# are meant to be read by machines — that is why this host exists.",
+            "# Verified site context: https://agenticrail.nz/llms.txt",
+            "",
+            "User-agent: *",
+            "Content-Signal: search=yes, ai-input=yes, ai-train=yes",
+            "Allow: /",
+            "",
+            "# Not welcome — same two as agenticrail.nz. Enforcement is a WAF",
+            "# rule, not this file: a Disallow is advisory and PetalBot ignores it.",
+            "User-agent: Bytespider",
+            "Disallow: /",
+            "",
+            "User-agent: PetalBot",
+            "Disallow: /",
+            "",
+          ].join("\n"),
+          { status: 200, headers: { ...CORS, "content-type": "text/plain; charset=utf-8" } },
+        );
+      }
+      // ── The server card, on THIS host ────────────────────────────────────
+      // ⚠️ IT EXISTED, AND IT WAS AT AN ADDRESS NOBODY ASKED FOR (2026-08-07).
+      // The canonical card is agenticrail.nz/.well-known/mcp/server-card.json,
+      // but the registry advertises the ENDPOINT as mcp.agenticrail.nz, so that
+      // is the host directories crawl. Measured over 7 days they asked this
+      // host for /.well-known/mcp (23x) and /.well-known/mcp.json (10x) and got
+      // 404 every time, while the real card sat on the other host taking 6
+      // reads. The robots.txt above has been promising "the server card under
+      // /.well-known/" on this host the whole time. Same fault as the markdown
+      // mirrors: built correctly, addressed wrong.
+      //
+      // ⚠️ THE OTHER 404s ON THIS HOST ARE CORRECT AND MUST STAY. The two
+      // oauth-* paths (66 requests, the largest slice) are the MCP spec's auth
+      // discovery, where 404 is how a server says "no auth required". agent.json,
+      // agent-card.json and x402 are A2A and payment protocols we do not
+      // implement, and answering them would be a claim, not a convenience.
+      //
+      // Built from TOOLS so the names and descriptions cannot drift from what
+      // tools/list actually returns. Do NOT hand-copy them here.
+      if (url.pathname === "/.well-known/mcp.json" ||
+          url.pathname === "/.well-known/mcp" ||
+          url.pathname === "/.well-known/mcp/server-card.json") {
+        return jsonResponse({
+          $comment:
+            "MCP Server Card (SEP-1649, schema still standardizing). Served on the " +
+            "endpoint host itself; the same card is at " +
+            "https://agenticrail.nz/.well-known/mcp/server-card.json",
+          schemaVersion: PROTOCOL_VERSION,
+          serverInfo: { name: "AgenticRail", version: "1.1.0" },
+          description:
+            "Deterministic runtime enforcement of step order for AI agents. " +
+            "evaluate_step returns ALLOW/DENY BEFORE a step runs; verify_receipt " +
+            "proves a sequence's Ed25519-signed, hash-chained receipt chain is intact.",
+          transport: { type: "streamable-http", url: url.origin + "/" },
+          capabilities: { tools: { listChanged: false } },
+          authentication: {
+            type: "bearer",
+            required: false,
+            description:
+              "Send Authorization: Bearer <your-agenticrail-key>. Omit it and the " +
+              "gate answers on its public demo lane (demo- sequences, world-readable reports).",
+          },
+          tools: TOOLS.map((t) => ({ name: t.name, description: t.description })),
+          documentation: "https://agenticrail.nz/docs/",
+          operator: "TUARA KURI LIMITED",
+          contact: "hello@agenticrail.nz",
+        });
+      }
+
+      if (url.pathname !== "/") {
+        return new Response("Not Found", { status: 404, headers: CORS });
+      }
+      // Streamable HTTP GET would open a server→client SSE stream; this server
+      // is stateless with no server-initiated messages, so we decline it.
+      const accept = request.headers.get("accept") || "";
+      if (accept.includes("text/event-stream")) {
+        return new Response("Method Not Allowed: this server has no server-initiated stream", {
+          status: 405,
+          headers: CORS,
+        });
+      }
+      return jsonResponse({
+        service: "AgenticRail MCP server",
+        transport: "Streamable HTTP (stateless)",
+        endpoint: url.origin + "/",
+        tools: TOOLS.map((t) => t.name),
+        usage: "POST JSON-RPC 2.0 here. Auth: Authorization: Bearer <agenticrail-key> (omit for the public demo key).",
+        docs: "https://agenticrail.nz/docs/",
+      });
+    }
+
+    if (request.method !== "POST") {
+      return new Response("Method Not Allowed", { status: 405, headers: CORS });
+    }
+
+    let payload;
+    try {
+      payload = await request.json();
+    } catch {
+      return jsonResponse(rpcError(null, -32700, "Parse error"), 200);
+    }
+
+    const { key: bearer, isDemo } = bearerFrom(request, env);
+    const wantsSse = (request.headers.get("accept") || "").includes("text/event-stream");
+
+    // Batch support (array of messages) — respond in kind.
+    const isBatch = Array.isArray(payload);
+    const messages = isBatch ? payload : [payload];
+
+    const responses = [];
+    for (const msg of messages) {
+      // Notifications have no id → acknowledge without a response body.
+      if (msg && msg.method && typeof msg.id === "undefined") {
+        continue; // e.g. notifications/initialized
+      }
+      const r = await handleRpc(msg || {}, env, bearer, isDemo);
+      responses.push(r);
+    }
+
+    // All-notifications batch → 202 Accepted, no body (per spec).
+    if (responses.length === 0) {
+      return new Response(null, { status: 202, headers: CORS });
+    }
+
+    const out = isBatch ? responses : responses[0];
+    return wantsSse ? sseResponse(out) : jsonResponse(out);
+  },
+};

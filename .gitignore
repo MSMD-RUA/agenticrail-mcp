@@ -1,0 +1,28 @@
+# ⚠️ THIS REPO IS PUBLIC. Nothing credential-bearing may enter it.
+#
+# The MCP registry DNS-auth signing key authorises publishing under
+# nz.agenticrail/gate — anyone holding it can repoint the advertised endpoint
+# at their own server while the listing still reads AgenticRail. It lives in the
+# PRIVATE repo and must never be copied here, in any form.
+#
+# ⚠️ A .pem rule is NOT enough. The private repo's own ignore file caught the
+# .pem and missed a markdown file that quoted the same key inline. Ignore the
+# key by VALUE-BEARING FILENAME and by document, not just by extension.
+*.pem
+*.key
+mcp-registry-key.*
+MCP_REGISTRY.md
+.mcp-publisher/
+mcp-publisher.exe
+mcp-publisher.tar.gz
+
+# Wrangler / node
+.wrangler/
+node_modules/
+.dev.vars
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
