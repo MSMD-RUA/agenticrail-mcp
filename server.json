@@ -3,8 +3,13 @@
   "name": "nz.agenticrail/gate",
   "title": "AgenticRail Gate - sequence enforcement and verifiable audit receipts for AI agent compliance",
   "description": "Deterministic runtime enforcement of step order for AI agents: ALLOW/DENY before a step runs.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "websiteUrl": "https://agenticrail.nz/docs/",
+  "repository": {
+    "url": "https://github.com/MSMD-RUA/agenticrail-mcp",
+    "source": "github",
+    "id": "1327663357"
+  },
   "remotes": [
     {
       "type": "streamable-http",
