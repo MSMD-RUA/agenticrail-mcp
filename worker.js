@@ -28,7 +28,31 @@
 
 const API_EVALUATE = "https://api.agenticrail.nz/v1/evaluate";
 const API_REPORT = "https://report.agenticrail.nz/report";
-const PROTOCOL_VERSION = "2025-06-18";
+// ⚠️ BUMPED 2026-08-27 AFTER CHECKING WHAT THE REVISION ACTUALLY REQUIRES, not
+// because it is the newest number. 2026-07-28 is the current authoritative
+// revision and it RETIRED the initialize/initialized exchange and the
+// Mcp-Session-Id header outright. This server was built stateless with neither,
+// so the breaking change costs it nothing -- that was the bet in the header
+// comment above, and it paid.
+//
+// Declaring a version is a CLAIM, so the three obligations were read before
+// making it: the authorization hardening MUSTs (RFC 9207 issuer validation,
+// binding client credentials, application_type on Dynamic Client Registration)
+// are all OAuth-flow requirements and this server implements NO OAuth -- the
+// .well-known/oauth-* 404s are how it says so. Multi Round-Trip Requests and
+// the server/discover RPC are both OPTIONAL, and neither of the two tools
+// needs a mid-call elicitation. So the claim is honest.
+//
+// ⚠️ initialize IS STILL HANDLED, deliberately. It is retired in the spec, not
+// forbidden, and section 1b of pourewa shows most callers at this door are
+// still sending it. Removing it would break every one of them to comply with a
+// revision that does not ask for its removal.
+//
+// ⚠️ THIS VALUE IS ALSO THE CARD'S schemaVersion. Changing it changes the
+// generated server card, and the static mirror on agenticrail.nz is compared
+// against it by mcp_card_mirror() before every site deploy -- so bump the
+// mirror in the same sitting or the next site deploy fails the guard.
+const PROTOCOL_VERSION = "2026-07-28";
 const SERVER_INFO = { name: "AgenticRail", version: "1.0.0" };
 
 const TOOLS = [
@@ -76,9 +100,35 @@ const TOOLS = [
         },
         action_type: {
           type: "string",
+          // ⚠️ THE ENUM IS LOAD-BEARING - DO NOT REDUCE IT TO "e.g." IN PROSE AGAIN.
+          // It said 'e.g. CHECK_STATE, SELECT_NEXT_STEP, RECORD_RESULT, PAUSE_CYCLE'
+          // and "e.g." reads as a suggestion, so models supplied the verb their
+          // own task suggested. Measured 2026-08-26 over the week of 17 August:
+          // 115 calls across 97 sequences, 112 DENIED - almost every one on rule 2
+          // (ACTION_NOT_ALLOWED) at the caller's FIRST call. The sequence names
+          // record the guesses: probe-search, probe-draft, probe-create,
+          // probe-query, probe-sum, analyze-006, search-005, probe-read.
+          // With an enum a compliant client cannot construct the bad call at all.
+          // ⚠️ ALL EIGHT, AND THE SET IS PER-STEP. Shipped as four earlier on
+          // 2026-08-26 and that was WRONG in the worst direction: intake allows
+          // VALIDATE_INPUT / CHECK_STATE / CLARIFY_NEXT_STEP, so a four-value
+          // enum hid two of intake's three legal options and left exactly one.
+          // The union lives in msmd_policy_maps.js (GENERIC_CUSTOM_POLICY plus
+          // the eight MSMD steps); regenerate from there, never by hand.
+          enum: [
+            "CHECK_STATE", "CLARIFY_NEXT_STEP", "SELECT_NEXT_STEP", "RECORD_RESULT",
+            "WAIT_FOR_SIGNAL", "VALIDATE_INPUT", "PAUSE_CYCLE", "REDUCE_STIMULUS",
+          ],
           description:
-            "The action class for this step, e.g. CHECK_STATE, SELECT_NEXT_STEP, " +
-            "RECORD_RESULT, PAUSE_CYCLE. Must be permitted for the step.",
+            "The action class for this step. These eight are the whole vocabulary, " +
+            "but EACH STEP ACCEPTS ONLY A SUBSET - e.g. intake takes VALIDATE_INPUT, " +
+            "CHECK_STATE or CLARIFY_NEXT_STEP and nothing else. A wrong one is DENIED " +
+            "with ACTION_NOT_ALLOWED before your step runs, and that denial now " +
+            "returns allowed_action_types listing exactly what the step would have " +
+            "accepted - read it and retry rather than guessing. " +
+            "These are enforcement classes, NOT what your step does: a step that " +
+            "searches, drafts, queries or analyses is still CHECK_STATE if it reads " +
+            "state, or RECORD_RESULT if it writes an outcome.",
         },
         function: {
           type: "string",
@@ -95,9 +145,32 @@ const TOOLS = [
         step_order: {
           type: "array",
           items: { type: "string" },
+          // ⚠️ THE SECOND HALF IS THE FIX FOR AN OBSERVED ABANDONMENT, NOT
+          // padding. 2026-08-26, demo-mcp-dd-meridian-global-logistics: the
+          // caller revised its plan mid-run, got STEP_ORDER_MISMATCH, and
+          // dropped step_order to clear it. Omitting the field does not unlock
+          // anything - it silently selects the MSMD spine instead, so the next
+          // domain step came back UNKNOWN_STEP and the sequence was abandoned.
+          // Say the lock and the escape here; a model reads this before it
+          // reads a denial.
           description:
             "The full ordered list of step names for a CUSTOM sequence. Send it " +
-            "on every call. Omit only if using AgenticRail's built-in MSMD spine.",
+            "on every call, IDENTICAL each time. Omit only if using AgenticRail's " +
+            "built-in MSMD spine. It is LOCKED on the sequence's first call: a " +
+            "different list later is DENIED with STEP_ORDER_MISMATCH, and that " +
+            "denial returns locked_step_order - the list this sequence is held " +
+            "to. Do NOT try to clear the lock by omitting this field; that " +
+            "selects the MSMD spine and your steps will come back UNKNOWN_STEP. " +
+            "To change the plan, start a new sequence_id. " +
+            // ⚠️ THIS SAID "MINIMUM TWO ENTRIES" FOR ONE DAY. That documented a
+            // bug rather than a rule: a shorter list was silently swapped for
+            // the MSMD spine and the call still returned ALLOW. The rule is
+            // gone, so the wording must go with it - a doc that describes a
+            // fixed defect is the same liability as one that misses a live one.
+            "One step is a valid sequence. An UNKNOWN_STEP denial returns " +
+            "expected_step_order (the list your step had to be in) and " +
+            "step_order_source ('caller' or 'msmd_spine'); msmd_spine means " +
+            "you sent no step_order at all and got the built-in spine.",
         },
         nonce: {
           type: "string",
@@ -113,6 +186,16 @@ const TOOLS = [
   {
     name: "verify_receipt",
     description:
+      // ⚠️ THE FIRST SENTENCE IS A TRIGGER, NOT A DESCRIPTION, AND THAT IS THE
+      // WHOLE POINT. Measured 2026-08-26: 208 enforced calls had come through
+      // this server and verify_receipt had been called ZERO times. The cause was
+      // here - evaluate_step says "BEFORE it runs", which tells a model WHEN, so
+      // models fire it. This tool only ever said what it was FOR. Models act on
+      // rules and walk past purposes. Do not soften "CALL THIS AFTER" back into
+      // a description of the tool's function; that is the version that got zero.
+      "CALL THIS AFTER A SEQUENCE SEALS, and after any DENY, passing the " +
+      "sequence_id RETURNED by evaluate_step. An enforced run that is never " +
+      "verified has produced evidence nobody has checked. " +
       "Fetch the verification report for an AgenticRail sequence and report " +
       "whether its receipt chain is intact. Demo- sequences need no key; other " +
       "sequences need Authorization: Bearer <your-key>. Returns the " +
@@ -213,23 +296,54 @@ async function callVerify(args, bearer, isDemoKey, env) {
   return { httpStatus: res.status, body: json };
 }
 
+// ⚠️ THE WRAPPER'S OWN lane_notice CANNOT REACH AN MCP CALLER, WHICH IS WHY
+// THIS EXISTS. resolveLane() suppresses the notice when the demo key is
+// presented DELIBERATELY - correct, because then it is not news. But an
+// anonymous MCP caller never chose it: THIS ADAPTER injects env.DEMO_KEY on
+// their behalf, so the wrapper sees a deliberate demo call and stays silent,
+// and the one surface built to warn them is defeated by the thing standing in
+// front of it. Measured 2026-08-26: an anonymous tools/call came back with
+// `demo-mcp-` in the id and `client:demo` in a field and nothing else - both
+// inferences, no statement.
+//
+// Two facts they cannot discover any other way and both bite later: the report
+// needs no key so anything in `attestation` is world-readable, and demo
+// receipts are DELETED after 30 days (dashboard/worker.js cleanupDemoReceipts).
+// Someone running audit-Q3-batch against this would find out by it being gone.
+//
+// ⚠️ NOT A FUNNEL and must not become one - no signup, no checkout. Naming
+// the lane and the address is the same category as install commands on /docs/:
+// findable and evaluable. ASCII only; a Windows console renders an em dash as ?.
+const DEMO_LANE_NOTICE =
+  "You are on the PUBLIC DEMO LANE (no Authorization header was sent, so the " +
+  "public demo key was used for you). Two consequences: this sequence's report " +
+  "needs no key, so anything you put in `attestation` is world-readable; and " +
+  "demo receipts are DELETED 30 days after they are written. For a private " +
+  "lane, your own step policy and receipts that are kept, send " +
+  "Authorization: Bearer <your-key> - email hello@agenticrail.nz to get one.";
+
 async function runTool(name, args, env, bearer, isDemoKey) {
   if (name === "evaluate_step") {
     const r = await callEvaluate(args, bearer, env, isDemoKey);
-    return toolText(r);
+    return toolText(r, isDemoKey);
   }
   if (name === "verify_receipt") {
     const r = await callVerify(args, bearer, isDemoKey, env);
-    return toolText(r);
+    return toolText(r, isDemoKey);
   }
   return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
 }
 
-function toolText(result) {
+function toolText(result, isDemoKey) {
   const isError = result.httpStatus >= 400;
+  // Attached as a sibling field rather than spliced into the gate's own JSON:
+  // the body is the gate's answer and this adapter does not get to edit it.
+  const body = (isDemoKey && result.body && typeof result.body === "object")
+    ? { ...result.body, agenticrail_lane: "demo", agenticrail_lane_notice: DEMO_LANE_NOTICE }
+    : result.body;
   return {
     isError,
-    content: [{ type: "text", text: JSON.stringify(result.body, null, 2) }],
+    content: [{ type: "text", text: JSON.stringify(body, null, 2) }],
   };
 }
 
@@ -409,6 +523,13 @@ export default {
             "Deterministic runtime enforcement of step order for AI agents. " +
             "evaluate_step returns ALLOW/DENY BEFORE a step runs; verify_receipt " +
             "proves a sequence's Ed25519-signed, hash-chained receipt chain is intact.",
+          // ⚠️ This ECHOES THE REQUEST ORIGIN rather than hardcoding the
+          // canonical endpoint, so the card always describes the host it was
+          // actually fetched from. Consequence to know before believing a
+          // crawl: a fetch on an alternate port or a *.workers.dev alias
+          // advertises THAT as transport.url, so a directory can end up
+          // listing a port-suffixed or non-canonical endpoint. If a listing
+          // ever shows the wrong URL, look here first, not at the registry.
           transport: { type: "streamable-http", url: url.origin + "/" },
           capabilities: { tools: { listChanged: false } },
           authentication: {
@@ -447,6 +568,15 @@ export default {
       });
     }
 
+    // ⚠️ POST IS DELIBERATELY PATH-PERMISSIVE. Everything above this line routes
+    // on the exact path and 404s otherwise; from here down the path is ignored
+    // and ANY POST is treated as JSON-RPC. That asymmetry is on purpose: clients
+    // routinely append a segment to the endpoint URL they were given
+    // (…/mcp, …/rpc, …/v1), and the registry advertises the bare origin, so a
+    // path check here would refuse working clients for a cosmetic mismatch.
+    // There is nothing to protect by being strict — the adapter holds no
+    // internal secrets and the wrapper authenticates the bearer regardless.
+    // Do not "tidy" this into a path guard.
     if (request.method !== "POST") {
       return new Response("Method Not Allowed", { status: 405, headers: CORS });
     }

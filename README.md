@@ -5,6 +5,7 @@ A **Model Context Protocol** server that exposes the live [AgenticRail](https://
 AgenticRail is a deterministic enforcement layer for AI agents: it holds an agent to its declared step order, refuses replays and skipped steps, and seals each completed sequence with a signed receipt. This server is the MCP adapter in front of it.
 
 **Endpoint:** `https://mcp.agenticrail.nz/` (Streamable HTTP, stateless)
+**Protocol:** `2026-07-28` — the revision that retired the `initialize` exchange and `Mcp-Session-Id`. This server was built stateless with neither, so it needed no migration. `initialize` is still answered for older clients.
 **Registry:** `nz.agenticrail/gate` on the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=agenticrail)
 
 ## Tools
@@ -15,6 +16,19 @@ AgenticRail is a deterministic enforcement layer for AI agents: it holds an agen
 | `verify_receipt` | Fetch a sequence's verification report; confirm the receipt chain is intact | `POST https://report.agenticrail.nz/report` |
 
 Call `evaluate_step` before running each step of a sequence, and do not run a step the gate DENYs.
+
+### A DENY tells you how to fix it
+
+Every refusal carries its own remedy in the response envelope — unsigned, DENY-only, because it describes the sequence's state now rather than the decision that was made:
+
+| refusal | what comes back |
+|---|---|
+| `ACTION_NOT_ALLOWED` | `allowed_action_types` — exactly what this step would have accepted |
+| `SEQUENCE_VIOLATION` | `next_expected_step` — the step the sequence is waiting for |
+| `STEP_ORDER_MISMATCH` | `locked_step_order` — the order this sequence was locked to on its first call |
+| `UNKNOWN_STEP` | `expected_step_order` + `step_order_source` (`caller` or `msmd_spine`) |
+
+`action_type` is an **enum of eight values**, and each step accepts only a subset — a compliant client cannot construct an invalid one. **`step_order` is locked on the first call and needs at least one entry**; omitting it selects the built-in MSMD spine rather than clearing the lock, so to change the plan, start a new `sequence_id`.
 
 ## Connect
 
