@@ -63,7 +63,9 @@ curl -s -X POST "$BASE" -H 'content-type: application/json' \
                        \"action_type\":\"CHECK_STATE\"}}}" | jq .
 ```
 
-With no `Authorization` header the public demo key is used and your `sequence_id` is prefixed `demo-`. **A `demo-` sequence's report needs no key to read, so treat anything you send on it as public.**
+With no `Authorization` header the public demo key is used and your `sequence_id` comes back rewritten to **`demo-mcp-<your id>`** — `demo-` marks the public lane, `mcp-` marks it as anonymous MCP traffic. **Use the id returned in the response from then on; the one you sent will not resolve.** This is intended, not a leak.
+
+**A `demo-` sequence's report needs no key to read, so treat anything you send on it as public.**
 
 ## Design — read before changing
 
