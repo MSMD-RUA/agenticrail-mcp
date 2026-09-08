@@ -28,7 +28,11 @@ Every refusal carries its own remedy in the response envelope — unsigned, DENY
 | `STEP_ORDER_MISMATCH` | `locked_step_order` — the order this sequence was locked to on its first call |
 | `UNKNOWN_STEP` | `expected_step_order` + `step_order_source` (`caller` or `msmd_spine`) |
 
-`action_type` is an **enum of eight values**, and each step accepts only a subset — a compliant client cannot construct an invalid one. **`step_order` is locked on the first call and needs at least one entry**; omitting it selects the built-in MSMD spine rather than clearing the lock, so to change the plan, start a new `sequence_id`.
+`action_type` is an **enum of exactly eight values**, and each step accepts only a subset. The enum in the tool schema is a hint, not a control — it binds only a client that validates its own arguments, and **an invented verb is by far the most common first refusal**: `READ`, `QUERY`, `TOOL_CALL`, `LOOKUP`, `EXECUTE` and the like are not action types, however well they describe your step. The gate is the control. When it refuses, `allowed_action_types` comes back carrying the ones this step would have taken.
+
+**A refused call locks nothing.** A denial is answered before the sequence store is written to, so the `sequence_id` is still unused — **keep it and send the corrected call again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. Omitting `step_order` sets no lock at all — it means only that this call is judged against the built-in MSMD spine, whose step names are almost certainly not yours.
+
+So if your process has its own step names, **send `step_order` with those names** and the gate will enforce your order instead. One step is a valid sequence.
 
 ## Connect
 
