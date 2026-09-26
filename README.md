@@ -4,6 +4,8 @@ A **Model Context Protocol** server that exposes the live [AgenticRail](https://
 
 AgenticRail is a deterministic enforcement layer for AI agents: it holds an agent to its declared step order, refuses replays and skipped steps, and seals each completed sequence with a signed receipt. This server is the MCP adapter in front of it.
 
+In the words the problem usually gets asked in: it is a policy enforcement point for AI agent tool calls. It catches skipped steps and procedural hallucination (an agent reporting success on a step that never ran) by refusing the out-of-order step before it runs, and every decision, ALLOW or DENY, becomes a tamper-evident audit trail entry.
+
 **Endpoint:** `https://mcp.agenticrail.nz/` (Streamable HTTP, stateless)
 **Protocol:** `2026-07-28` — the revision that retired the `initialize` exchange and `Mcp-Session-Id`. This server was built stateless with neither, so it needed no migration. `initialize` is still answered for older clients.
 **Registry:** `nz.agenticrail/gate` on the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=agenticrail)
@@ -30,11 +32,13 @@ Every refusal carries its own remedy in the response envelope — unsigned, DENY
 
 `action_type` is an **enum of exactly eight values**, and each step accepts only a subset. The enum in the tool schema is a hint, not a control — it binds only a client that validates its own arguments, and **an invented verb is by far the most common first refusal**: `READ`, `QUERY`, `TOOL_CALL`, `LOOKUP`, `EXECUTE` and the like are not action types, however well they describe your step. The gate is the control. When it refuses, `allowed_action_types` comes back carrying the ones this step would have taken.
 
-**A refused call locks nothing.** A denial is answered before the sequence store is written to, so the `sequence_id` is still unused — **keep it and send the corrected call again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. Omitting `step_order` sets no lock at all — it means only that this call is judged against the built-in MSMD spine, whose step names are almost certainly not yours.
+**A refused call locks nothing.** A denial is answered before the sequence store is written to, so the run is not spoiled: the call was wrong, not the sequence. **Correct the field the denial names and send the step again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. Omitting `step_order` sets no lock at all — it means only that this call is judged against the built-in MSMD spine, whose step names are almost certainly not yours.
 
 So if your process has its own step names, **send `step_order` with those names** and the gate will enforce your order instead. One step is a valid sequence.
 
 ## Connect
+
+In Claude Code:
 
 ```bash
 # zero config — uses the public demo key
