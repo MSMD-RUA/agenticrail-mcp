@@ -30,11 +30,9 @@ Every refusal carries its own remedy in the response envelope — unsigned, DENY
 | `STEP_ORDER_MISMATCH` | `locked_step_order` — the order this sequence was locked to on its first call |
 | `UNKNOWN_STEP` | `expected_step_order` + `step_order_source` (`caller` or `msmd_spine`) |
 
-`action_type` is an **enum of exactly eight values**, and each step accepts only a subset. The enum in the tool schema is a hint, not a control — it binds only a client that validates its own arguments, and **an invented verb is by far the most common first refusal**: `READ`, `QUERY`, `TOOL_CALL`, `LOOKUP`, `EXECUTE` and the like are not action types, however well they describe your step. The gate is the control. When it refuses, `allowed_action_types` comes back carrying the ones this step would have taken.
+`action_type` is an **enum of exactly eight values**, and each step accepts only a subset. The enum in the tool schema is a hint, not a control — it binds only a client that validates its own arguments, and **an invented verb is by far the most common first mistake**: `READ`, `QUERY`, `TOOL_CALL`, `ISSUE_REFUND` and the like are not action types, however well they describe your step. Put what your step does in `step`; `action_type` only says which kind of move it is. A word that is not one of the eight is refused with **HTTP 400** before evaluation (no decision, no receipt), with a message saying what to send. A real action type at the wrong step is a DENY, and `allowed_action_types` comes back carrying the ones this step would have taken.
 
-**A refused call locks nothing.** A denial is answered before the sequence store is written to, so the run is not spoiled: the call was wrong, not the sequence. **Correct the field the denial names and send the step again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. Omitting `step_order` sets no lock at all — it means only that this call is judged against the built-in MSMD spine, whose step names are almost certainly not yours.
-
-So if your process has its own step names, **send `step_order` with those names** and the gate will enforce your order instead. One step is a valid sequence.
+**A refused call locks nothing.** A denial is answered before the sequence store is written to, so the run is not spoiled: the call was wrong, not the sequence. **Correct the field the denial names and send the step again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. **On this server `step_order` is required.** A call without it is refused with HTTP 400 rather than quietly judged against AgenticRail's built-in MSMD spine, whose step names are almost certainly not yours. Send your own step names, in order, on every call. One step is a valid sequence. (To use the MSMD spine, send it explicitly.)
 
 ## Connect
 
@@ -68,7 +66,8 @@ curl -s -X POST "$BASE" -H 'content-type: application/json' \
   -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{
         \"name\":\"evaluate_step\",
         \"arguments\":{\"sequence_id\":\"$SEQ\",\"step\":\"intake\",
-                       \"action_type\":\"CHECK_STATE\"}}}" | jq .
+                       \"action_type\":\"CHECK_STATE\",
+                       \"step_order\":[\"intake\",\"settle\"]}}}" | jq .
 ```
 
 With no `Authorization` header the public demo key is used and your `sequence_id` comes back rewritten to **`demo-mcp-<your id>`** — `demo-` marks the public lane, `mcp-` marks it as anonymous MCP traffic. **Use the id returned in the response from then on; the one you sent will not resolve.** This is intended, not a leak.
