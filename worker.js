@@ -44,7 +44,7 @@ const TOOLS = [ {
     properties: {
       sequence_id: {
         type: "string",
-        description: "Stable identifier for this run of the sequence. Reuse it across " + "every step of the same sequence. An anonymous call is rewritten to " + "'demo-mcp-<your id>' and an authenticated demo call to " + "'demo-<your id>'; take the id back from the response and use that " + "one from then on. Give every RUN a fresh id - a run, not an " + "attempt: sealing is permanent, and on the shared demo lane a fixed " + "id is shared with everyone else. A DENIED step does not spoil a " + "sequence and does not run anything, so a denial is not a reason to " + "start a new one: fix the call instead."
+        description: "You choose it: make up a new unique id for this run (a UUID is " + "fine). No call issues one. Reuse it across " + "every step of the same sequence. An anonymous call is rewritten to " + "'demo-mcp-<your id>' and an authenticated demo call to " + "'demo-<your id>'; take the id back from the response and use that " + "one from then on. Give every RUN a fresh id - a run, not an " + "attempt: sealing is permanent, and on the shared demo lane a fixed " + "id is shared with everyone else. A DENIED step does not spoil a " + "sequence and does not run anything, so a denial is not a reason to " + "start a new one: fix the call instead."
       },
       step: {
         type: "string",
