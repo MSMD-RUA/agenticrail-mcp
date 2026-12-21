@@ -207,11 +207,11 @@ function reportPointer(seq) {
 function sealNotice(body, isDemoKey) {
   const seq = body && typeof body.sequence_id === "string" ? body.sequence_id : null;
   if (!seq) return null;
-  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq);
+  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + " The record proves the run followed the order declared on its first call, " + "and whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.";
   if (isDemoKey) {
     const written = body.receipt && typeof body.receipt.ts_ms === "number" ? body.receipt.ts_ms : Date.now();
     const gone = new Date(written + 30 * 864e5).toISOString().slice(0, 10);
-    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). To keep this record " + "and get a private lane, send Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "Anything else: hello@agenticrail.nz";
+    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). To keep this record " + "and get a private lane, send Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "Deployments, and anything else: hello@agenticrail.nz";
   }
   return msg;
 }
