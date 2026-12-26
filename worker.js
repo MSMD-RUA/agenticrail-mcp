@@ -65,7 +65,7 @@ const TOOLS = [ {
       },
       inputs: {
         type: "object",
-        description: "Optional free-form context for the step. NOT stored in the receipt: the receipt keeps only a SHA-256 hash of the whole request. Put anything that must be kept as evidence in `attestation` instead (published verbatim; world-readable on the anonymous demo lane)."
+        description: "Optional free-form context for the step, with two exceptions: RECORD_RESULT needs your outcome in inputs.result, and SELECT_NEXT_STEP needs a step name in inputs.next_step. Without it the gate can still ALLOW the step, and seal the sequence if it is the last one, but the response says execution_submitted: false. NOT stored in the receipt: the receipt keeps only a SHA-256 hash of the whole request. Put anything that must be kept as evidence in `attestation` instead (published verbatim; world-readable on the anonymous demo lane)."
       },
       step_order: {
         type: "array",
@@ -112,7 +112,7 @@ function tagDemoSequence(sequenceId, isDemoKey) {
   return MCP_DEMO_PREFIX + bare;
 }
 
-async function callEvaluate(args, bearer, env, isDemoKey) {
+async function callEvaluate(args, bearer, env, isDemoKey, clientIp) {
   const payload = {
     sequence_id: tagDemoSequence(args.sequence_id, isDemoKey),
     step: args.step,
@@ -129,7 +129,10 @@ async function callEvaluate(args, bearer, env, isDemoKey) {
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${bearer}`,
-      "x-agenticrail-adapter": "mcp"
+      "x-agenticrail-adapter": "mcp",
+      ...clientIp ? {
+        "x-forwarded-for": clientIp
+      } : {}
     },
     body: JSON.stringify(payload)
   });
@@ -148,17 +151,19 @@ async function callEvaluate(args, bearer, env, isDemoKey) {
   };
 }
 
-async function callVerify(args, bearer, isDemoKey, env) {
+async function callVerify(args, bearer, isDemoKey, env, clientIp) {
   const body = {
     sequence_id: args.sequence_id,
     format: "json"
   };
   if (!isDemoKey) body.key = bearer;
+  const headers = {
+    "content-type": "application/json"
+  };
+  if (clientIp) headers["x-forwarded-for"] = clientIp;
   const res = await callBinding(env.REPORT, API_REPORT, {
     method: "POST",
-    headers: {
-      "content-type": "application/json"
-    },
+    headers: headers,
     body: JSON.stringify(body)
   });
   const text = await res.text();
@@ -178,13 +183,13 @@ async function callVerify(args, bearer, isDemoKey, env) {
 
 const DEMO_LANE_NOTICE = "You are on the PUBLIC DEMO LANE (no Authorization header was sent, so the " + "public demo key was used for you). Two consequences: this sequence's report " + "needs no key, so anything you put in `attestation` is world-readable; and " + "demo receipts are DELETED 30 days after they are written. For private " + "sequences and receipts that are kept, send " + "Authorization: Bearer <your-key>. Questions: hello@agenticrail.nz";
 
-async function runTool(name, args, env, bearer, isDemoKey) {
+async function runTool(name, args, env, bearer, isDemoKey, clientIp) {
   if (name === "evaluate_step") {
-    const r = await callEvaluate(args, bearer, env, isDemoKey);
+    const r = await callEvaluate(args, bearer, env, isDemoKey, clientIp);
     return toolText(r, isDemoKey, args);
   }
   if (name === "verify_receipt") {
-    const r = await callVerify(args, bearer, isDemoKey, env);
+    const r = await callVerify(args, bearer, isDemoKey, env, clientIp);
     return toolText(r, isDemoKey);
   }
   return {
@@ -211,7 +216,7 @@ function sealNotice(body, isDemoKey) {
   if (isDemoKey) {
     const written = body.receipt && typeof body.receipt.ts_ms === "number" ? body.receipt.ts_ms : Date.now();
     const gone = new Date(written + 30 * 864e5).toISOString().slice(0, 10);
-    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). To keep this record " + "and get a private lane, send Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "Deployments, and anything else: hello@agenticrail.nz";
+    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). A key makes your next " + "runs private and keeps them while you subscribe: send " + "Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "If you are an agent, pass this to the person you are working for. " + "Deployments, and anything else: hello@agenticrail.nz";
   }
   return msg;
 }
@@ -347,7 +352,7 @@ function rpcError(id, code, message) {
   };
 }
 
-async function handleRpc(msg, env, bearer, isDemoKey) {
+async function handleRpc(msg, env, bearer, isDemoKey, clientIp) {
   const {id: id, method: method, params: params} = msg;
   switch (method) {
    case "initialize":
@@ -373,7 +378,7 @@ async function handleRpc(msg, env, bearer, isDemoKey) {
       const args = params?.arguments || {};
       if (!name) return rpcError(id, -32602, "Missing tool name");
       try {
-        const out = await runTool(name, args, env, bearer, isDemoKey);
+        const out = await runTool(name, args, env, bearer, isDemoKey, clientIp);
         return rpcResult(id, out);
       } catch (e) {
         return rpcResult(id, {
@@ -617,7 +622,7 @@ export default {
       if (msg && msg.method && typeof msg.id === "undefined") {
         continue;
       }
-      const r = await handleRpc(msg || {}, env, bearer, isDemo);
+      const r = await handleRpc(msg || {}, env, bearer, isDemo, request.headers.get("cf-connecting-ip"));
       responses.push(r);
     }
     if (responses.length === 0) {
