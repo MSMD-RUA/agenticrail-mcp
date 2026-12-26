@@ -311,6 +311,12 @@ function spineLockNotice(body, args) {
   return "This sequence is now locked to AgenticRail's built-in MSMD spine (" + MSMD_SPINE.join(", ") + "), because no step_order was sent on this " + "first call. Those are the only step names it will now accept. If your " + "process has its own steps, start a NEW sequence_id and send step_order " + "with your own names on the first call - the gate will enforce your " + "order instead. One step is a valid sequence.";
 }
 
+function evidenceNotice(body, args) {
+  if (anchorOf(body) !== null || body.sealed === true) return null;
+  if (args && args.attestation != null) return null;
+  return "If a later step finds or decides something, such as a check result, an " + "approval or an amount, you can send it in `attestation` with that step, as " + "a JSON object. It is signed into the receipt and shown in the report. It " + "is optional. Nothing can be added to a step afterwards.";
+}
+
 function safeNotice(fn, body, args) {
   try {
     return fn(body, args);
@@ -345,6 +351,11 @@ function toolText(result, isDemoKey, args = null) {
     if (notice) body = {
       ...body,
       agenticrail_step_order_notice: notice
+    };
+    const evidence = safeNotice(evidenceNotice, body, args);
+    if (evidence) body = {
+      ...body,
+      agenticrail_evidence_notice: evidence
     };
   }
   return {
