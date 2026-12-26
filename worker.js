@@ -77,6 +77,15 @@ const TOOLS = [ {
       nonce: {
         type: "string",
         description: "Optional unique-per-step UUID for replay protection. Generated " + "automatically if omitted."
+      },
+      attestation: {
+        type: "object",
+        additionalProperties: true,
+        description: "Optional evidence to keep on the record: who approved, a reference " + "number, a check result. Signed into the receipt and published " + "VERBATIM in the report, so on the keyless demo lane ANYONE CAN READ " + "IT - no personal or secret data there. Must be a JSON object, up to " + "4096 characters and 3 levels deep. It records what you claim; the " + "gate does not check that it is true. One use is checked: " + "RECORD_RESULT at the built-in `boundary` step needs " + "attestation.witnessed_pack_id, the pack_id of the last ALLOWED step."
+      },
+      ts_ms: {
+        type: "integer",
+        description: "Optional: your own clock when you made the call, in epoch " + "MILLISECONDS. LEAVE IT OUT unless you are reading a real clock - " + "never estimate it. If sent, a time more than 300 seconds from the " + "gate's clock, either way, is DENIED with STALE_TIMESTAMP. If left " + "out, the current time is used."
       }
     },
     required: [ "sequence_id", "step", "action_type", "step_order" ],
@@ -121,9 +130,10 @@ async function callEvaluate(args, bearer, env, isDemoKey, clientIp) {
     action: args.action ?? `run ${args.function ?? args.step}`,
     inputs: args.inputs ?? {},
     nonce: args.nonce ?? crypto.randomUUID(),
-    ts_ms: Date.now()
+    ts_ms: args.ts_ms ?? Date.now()
   };
   if (Array.isArray(args.step_order)) payload.step_order = args.step_order;
+  if (args.attestation != null) payload.attestation = args.attestation;
   const res = await callBinding(env.WRAPPER, API_EVALUATE, {
     method: "POST",
     headers: {
@@ -185,6 +195,16 @@ const DEMO_LANE_NOTICE = "You are on the PUBLIC DEMO LANE (no Authorization head
 
 async function runTool(name, args, env, bearer, isDemoKey, clientIp) {
   if (name === "evaluate_step") {
+    const att = args.attestation;
+    if (att != null && (typeof att !== "object" || Array.isArray(att))) {
+      return {
+        isError: true,
+        content: [ {
+          type: "text",
+          text: "attestation must be a JSON object, for example " + '{"approved_by": "role or reference"}. Nothing was evaluated and no ' + "receipt was written. Send the same call again with an object, or " + "without attestation."
+        } ]
+      };
+    }
     const r = await callEvaluate(args, bearer, env, isDemoKey, clientIp);
     return toolText(r, isDemoKey, args);
   }
@@ -209,10 +229,13 @@ function reportPointer(seq) {
   return "open " + url + " with your own key. This sequence is NOT on the " + "public demo lane, so that page will refuse anyone without your key. " + "To let a third party check it with no account, send them the report " + "JSON itself: it carries each receipt's signed_canonical preimage, " + "its signature, and the public key bytes inline, which verify offline " + "against Ed25519 with no callback to us.";
 }
 
-function sealNotice(body, isDemoKey) {
+function sealNotice(body, isDemoKey, args) {
   const seq = body && typeof body.sequence_id === "string" ? body.sequence_id : null;
   if (!seq) return null;
   let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + " The record proves the run followed the order declared on its first call, " + "and whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.";
+  if (!args || args.attestation == null) {
+    msg += " No evidence was sent with this last step. To keep details on the " + "record, such as who approved, a reference number or a check result, " + "send them in `attestation` as a JSON object, for example " + '{"approved_by": "duty manager", "ref": "PO-1042"}. Send it on the ' + "step it belongs to. It is signed into the receipt" + (isDemoKey ? ". On the demo lane anyone can read it, so nothing private." : " and published in the report.");
+  }
   if (isDemoKey) {
     const written = body.receipt && typeof body.receipt.ts_ms === "number" ? body.receipt.ts_ms : Date.now();
     const gone = new Date(written + 30 * 864e5).toISOString().slice(0, 10);
@@ -225,7 +248,7 @@ const ENFORCEMENT_CODES = {
   SEQUENCE_VIOLATION: "The gate refused a step that came out of order. That is the enforcement " + "doing its job: an agent cannot skip ahead in its own declared process.",
   STEP_ORDER_MISMATCH: "The step order locked when this sequence began. That is what stops an " + "agent redefining its own process mid-run. See locked_step_order for the " + "list this sequence is held to.",
   REPLAY_NONCE: "This step was already submitted once. Replay protection refused the " + "duplicate.",
-  STALE_TIMESTAMP: "The submitted ts_ms is more than 300 seconds from the gate's clock, so " + "the freshness rule refused it.",
+  STALE_TIMESTAMP: "The submitted ts_ms is more than 300 seconds from the gate's clock, so " + "the freshness rule refused it. Send epoch MILLISECONDS from a real " + "clock, or leave ts_ms out and the current time is used.",
   ARTIFACT_UNBOUND: "A RECORD_RESULT at boundary must name the artifact it witnesses, and the " + "witnessed_pack_id did not match the last allowed receipt."
 };
 
@@ -304,7 +327,7 @@ function toolText(result, isDemoKey, args = null) {
     agenticrail_lane_notice: DEMO_LANE_NOTICE
   } : result.body;
   if (body && typeof body === "object" && body.sealed === true) {
-    const notice = sealNotice(body, isDemoKey);
+    const notice = sealNotice(body, isDemoKey, args);
     if (notice) body = {
       ...body,
       agenticrail_sealed_notice: notice

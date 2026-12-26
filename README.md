@@ -34,6 +34,18 @@ Every refusal carries its own remedy in the response envelope — unsigned, DENY
 
 **A refused call locks nothing.** A denial is answered before the sequence store is written to, so the run is not spoiled: the call was wrong, not the sequence. **Correct the field the denial names and send the step again.** The lock is set only by actually *sending* a `step_order` on a call that is allowed; from then on that list is enforced and a different one is refused with `STEP_ORDER_MISMATCH`. **On this server `step_order` is required.** A call without it is refused with HTTP 400 rather than quietly judged against AgenticRail's built-in MSMD spine, whose step names are almost certainly not yours. Send your own step names, in order, on every call. One step is a valid sequence. (To use the MSMD spine, send it explicitly.)
 
+### Keep evidence on the record
+
+Details that belong on the record, such as who approved, a reference number or a check result, go in `attestation` on the step they belong to:
+
+```json
+"attestation": { "approved_by": "duty manager", "ref": "PO-1042" }
+```
+
+It must be a JSON object, up to 4096 characters and three levels deep. It is signed into the receipt and published verbatim in the report. **On the public demo key anyone can read that report, so put nothing private in it.** It records what you claim; the gate does not check that it is true. `inputs` is different: the receipt keeps only a hash of the whole request, never what `inputs` said.
+
+`ts_ms` is optional: your own clock, in epoch milliseconds. A time more than 300 seconds from the gate's clock is refused with `STALE_TIMESTAMP`. Leave it out unless you are reading a real clock.
+
 ## Connect
 
 In Claude Code:
