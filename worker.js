@@ -107,6 +107,33 @@ const TOOLS = [ {
   }
 } ];
 
+const KEYED_TOOLS = TOOLS.map(t => {
+  if (t.name !== "evaluate_step") return t;
+  const p = t.inputSchema.properties;
+  return {
+    ...t,
+    inputSchema: {
+      ...t.inputSchema,
+      properties: {
+        ...p,
+        step_order: {
+          ...p.step_order,
+          description: "WITH AN AGENT KEY, LEAVE THIS OUT: the account owner set the order, and a " + "different list is refused with HTTP 400. With any other key it is " + p.step_order.description
+        },
+        process_id: {
+          type: "string",
+          description: "AGENT KEYS ONLY: which of the owner's stored processes this run follows. " + "Send it on every call. A run cannot change process. If your key " + "may run more than one and you leave this out, the refusal lists them in " + "approved_process_ids. Any other key, or none, is refused if it sends this."
+        }
+      },
+      required: t.inputSchema.required.filter(f => f !== "step_order")
+    }
+  };
+});
+
+function storedProcess(body) {
+  return body && typeof body.process_id === "string" && body.process_id ? body.process_id : null;
+}
+
 async function callBinding(binding, url, init) {
   if (binding && typeof binding.fetch === "function") return binding.fetch(url, init);
   return fetch(url, init);
@@ -134,6 +161,7 @@ async function callEvaluate(args, bearer, env, isDemoKey, clientIp) {
   };
   if (Array.isArray(args.step_order)) payload.step_order = args.step_order;
   if (args.attestation != null) payload.attestation = args.attestation;
+  if (args.process_id != null) payload.process_id = args.process_id;
   const res = await callBinding(env.WRAPPER, API_EVALUATE, {
     method: "POST",
     headers: {
@@ -232,7 +260,7 @@ function reportPointer(seq) {
 function sealNotice(body, isDemoKey, args) {
   const seq = body && typeof body.sequence_id === "string" ? body.sequence_id : null;
   if (!seq) return null;
-  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + " The record proves the run followed the order declared on its first call, " + "and whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.";
+  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + (storedProcess(body) ? " This run was held to the stored process '" + storedProcess(body) + "', " + "which an agent key cannot change. The receipts show the order that was " + "enforced; they do not show who set it." : " The record proves the run followed the order declared on its first call, " + "and whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.");
   if (!args || args.attestation == null) {
     msg += " No evidence was sent with this last step. To keep details on the " + "record, such as who approved, a reference number or a check result, " + "send them in `attestation` as a JSON object, for example " + '{"approved_by": "duty manager", "ref": "PO-1042"}. Send it on the ' + "step it belongs to. It is signed into the receipt" + (isDemoKey ? ". On the demo lane anyone can read it, so nothing private." : " and published in the report.");
   }
@@ -245,7 +273,7 @@ function sealNotice(body, isDemoKey, args) {
 }
 
 const ENFORCEMENT_CODES = {
-  SEQUENCE_VIOLATION: "The gate refused a step that came out of order. That is the enforcement " + "doing its job: an agent cannot skip ahead in its own declared process.",
+  SEQUENCE_VIOLATION: "The gate refused a step that came out of order. That is the enforcement " + "doing its job: an agent cannot skip ahead in the process it is held to.",
   STEP_ORDER_MISMATCH: "The step order locked when this sequence began. That is what stops an " + "agent redefining its own process mid-run. See locked_step_order for the " + "list this sequence is held to.",
   REPLAY_NONCE: "This step was already submitted once. Replay protection refused the " + "duplicate.",
   STALE_TIMESTAMP: "The submitted ts_ms is more than 300 seconds from the gate's clock, so " + "the freshness rule refused it. Send epoch MILLISECONDS from a real " + "clock, or leave ts_ms out and the current time is used.",
@@ -285,12 +313,12 @@ function denyNotice(body, args) {
       if (code === "ACTION_NOT_ALLOWED") {
         const sent = args && typeof args.action_type === "string" ? args.action_type : "";
         parts.push(isKnownActionType(sent) ? "'" + sent + "' is a real action type but is not permitted at this " + "step. Each step accepts only a subset. See allowed_action_types." : "'" + sent + "' is not an action type. There are exactly eight and " + "they are enforcement classes, not descriptions of what your step " + "does. See allowed_action_types for the ones this step accepts.");
-        const wall = maskedStepWall(args);
+        const wall = storedProcess(body) && !Array.isArray(args && args.step_order) ? null : maskedStepWall(args);
         if (wall) parts.push(wall);
       } else if (code === "UNKNOWN_STEP") {
         const src = typeof body.step_order_source === "string" ? body.step_order_source : "";
         const step = args && typeof args.step === "string" ? args.step : "that step";
-        parts.push(src === "caller" ? "'" + step + "' is not in the step_order you declared for this " + "sequence. The gate is holding you to your own list - see " + "expected_step_order." : "'" + step + "' is not in the list this sequence is being judged " + "against. You sent no step_order, so the gate fell back to " + "AgenticRail's built-in MSMD spine. THOSE ARE NOT YOUR STEPS - " + "expected_step_order shows what you were measured against, not a " + "list to adopt. Send step_order with your OWN step names and the " + "gate will enforce your process instead. One step is a valid " + "sequence.");
+        parts.push(storedProcess(body) ? "'" + step + "' is not a step of the stored process '" + storedProcess(body) + "'. The account owner set its steps - see " + "expected_step_order." : src === "caller" ? "'" + step + "' is not in the step_order you declared for this " + "sequence. The gate is holding you to your own list - see " + "expected_step_order." : "'" + step + "' is not in the list this sequence is being judged " + "against. You sent no step_order, so the gate fell back to " + "AgenticRail's built-in MSMD spine. THOSE ARE NOT YOUR STEPS - " + "expected_step_order shows what you were measured against, not a " + "list to adopt. Send step_order with your OWN step names and the " + "gate will enforce your process instead. One step is a valid " + "sequence.");
       } else if (ENFORCEMENT_CODES[code]) {
         parts.push(ENFORCEMENT_CODES[code]);
       }
@@ -307,7 +335,7 @@ function denyNotice(body, args) {
 function spineLockNotice(body, args) {
   const declared = args && Array.isArray(args.step_order) && args.step_order.length;
   const firstAllow = anchorOf(body) === null;
-  if (declared || !firstAllow) return null;
+  if (declared || !firstAllow || storedProcess(body)) return null;
   return "This sequence is now locked to AgenticRail's built-in MSMD spine (" + MSMD_SPINE.join(", ") + "), because no step_order was sent on this " + "first call. Those are the only step names it will now accept. If your " + "process has its own steps, start a NEW sequence_id and send step_order " + "with your own names on the first call - the gate will enforce your " + "order instead. One step is a valid sequence.";
 }
 
@@ -403,7 +431,7 @@ async function handleRpc(msg, env, bearer, isDemoKey, clientIp) {
 
    case "tools/list":
     return rpcResult(id, {
-      tools: TOOLS
+      tools: isDemoKey ? TOOLS : KEYED_TOOLS
     });
 
    case "tools/call":
