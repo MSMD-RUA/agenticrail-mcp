@@ -65,7 +65,7 @@ const TOOLS = [ {
       },
       inputs: {
         type: "object",
-        description: "Optional free-form context for the step, with two exceptions: RECORD_RESULT needs your outcome in inputs.result, and SELECT_NEXT_STEP needs a step name in inputs.next_step. Without it the gate can still ALLOW the step, and seal the sequence if it is the last one, but the response says execution_submitted: false. NOT stored in the receipt: the receipt keeps only a SHA-256 hash of the whole request. Put anything that must be kept as evidence in `attestation` instead (published verbatim; world-readable on the anonymous demo lane)."
+        description: "Optional free-form context for the step, with two exceptions: RECORD_RESULT needs your outcome in inputs.result, and SELECT_NEXT_STEP needs a step name in inputs.next_step. inputs.result is NOT KEPT, so send the same outcome in `attestation` too. Without the needed field the gate can still ALLOW the step, and seal the sequence if it is the last one, but the response says execution_submitted: false. NOT stored in the receipt: the receipt keeps only a SHA-256 hash of the whole request. Put anything that must be kept as evidence in `attestation` instead (published verbatim; world-readable on the anonymous demo lane)."
       },
       step_order: {
         type: "array",
@@ -260,14 +260,14 @@ function reportPointer(seq) {
 function sealNotice(body, isDemoKey, args) {
   const seq = body && typeof body.sequence_id === "string" ? body.sequence_id : null;
   if (!seq) return null;
-  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + (storedProcess(body) ? " This run was held to the stored process '" + storedProcess(body) + "', " + "which an agent key cannot change. The receipts show the order that was " + "enforced; they do not show who set it." : " The record proves the run followed the order declared on its first call, " + "and whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.");
+  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + (storedProcess(body) ? " This run was held to the stored process '" + storedProcess(body) + "', " + "which an agent key cannot change. The receipts show the order that was " + "enforced; they do not show who set it." : (Array.isArray(args?.step_order) && args.step_order.length === 1 ? " This order had one step, so the record shows that decision and nothing " + "about what came before it. Declare the steps that must come first and the " + "gate holds the run to them. " : " What you hold is proof of order: no step here was allowed before the one " + "declared ahead of it. ") + "Whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.");
   if (!args || args.attestation == null) {
     msg += " No evidence was sent with this last step. To keep details on the " + "record, such as who approved, a reference number or a check result, " + "send them in `attestation` as a JSON object, for example " + '{"approved_by": "duty manager", "ref": "PO-1042"}. Send it on the ' + "step it belongs to. It is signed into the receipt" + (isDemoKey ? ". On the demo lane anyone can read it, so nothing private." : " and published in the report.");
   }
   if (isDemoKey) {
     const written = body.receipt && typeof body.receipt.ts_ms === "number" ? body.receipt.ts_ms : Date.now();
     const gone = new Date(written + 30 * 864e5).toISOString().slice(0, 10);
-    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). A key makes your next " + "runs private and keeps them while you subscribe: send " + "Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "If you are an agent, pass this to the person you are working for. " + "Deployments, and anything else: hello@agenticrail.nz";
+    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). A key keeps the " + "proof of order for your next runs, private to you, while you subscribe: send " + "Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "If you are an agent, pass this to the person you are working for. " + "Deployments, and anything else: hello@agenticrail.nz";
   }
   return msg;
 }
@@ -279,6 +279,14 @@ const ENFORCEMENT_CODES = {
   STALE_TIMESTAMP: "The submitted ts_ms is more than 300 seconds from the gate's clock, so " + "the freshness rule refused it. Send epoch MILLISECONDS from a real " + "clock, or leave ts_ms out and the current time is used.",
   ARTIFACT_UNBOUND: "A RECORD_RESULT at boundary must name the artifact it witnesses, and the " + "witnessed_pack_id did not match the last allowed receipt."
 };
+
+function orderReason(body, args) {
+  const order = Array.isArray(args?.step_order) ? args.step_order : [];
+  const next = body?.next_expected_step;
+  const at = order.indexOf(args?.step), due = order.indexOf(next);
+  if (at === -1 || due === -1 || at === due || new Set(order).size !== order.length) return null;
+  return at > due ? "The gate refused a step that came out of order. Without the gate, '" + args.step + "' could have run " + "before '" + next + "', and a log would list what ran, not what was missed. Now " + "the refusal is signed, and '" + args.step + "' can still be done in its right place." : "The gate refused a step that came out of order. '" + args.step + "' was already allowed " + "once in this run, and without the gate it could have run twice, like a payment sent twice. Now " + "the refusal is signed. The next step is '" + next + "'.";
+}
 
 function anchorOf(body) {
   const nested = body && body.receipt && body.receipt.prev_receipt_id;
@@ -320,7 +328,7 @@ function denyNotice(body, args) {
         const step = args && typeof args.step === "string" ? args.step : "that step";
         parts.push(storedProcess(body) ? "'" + step + "' is not a step of the stored process '" + storedProcess(body) + "'. The account owner set its steps - see " + "expected_step_order." : src === "caller" ? "'" + step + "' is not in the step_order you declared for this " + "sequence. The gate is holding you to your own list - see " + "expected_step_order." : "'" + step + "' is not in the list this sequence is being judged " + "against. You sent no step_order, so the gate fell back to " + "AgenticRail's built-in MSMD spine. THOSE ARE NOT YOUR STEPS - " + "expected_step_order shows what you were measured against, not a " + "list to adopt. Send step_order with your OWN step names and the " + "gate will enforce your process instead. One step is a valid " + "sequence.");
       } else if (ENFORCEMENT_CODES[code]) {
-        parts.push(ENFORCEMENT_CODES[code]);
+        parts.push(code === "SEQUENCE_VIOLATION" && orderReason(body, args) || ENFORCEMENT_CODES[code]);
       }
     }
   }
@@ -340,9 +348,17 @@ function spineLockNotice(body, args) {
 }
 
 function evidenceNotice(body, args) {
-  if (anchorOf(body) !== null || body.sealed === true) return null;
-  if (args && args.attestation != null) return null;
-  return "If a later step finds or decides something, such as a check result, an " + "approval or an amount, you can send it in `attestation` with that step, as " + "a JSON object. It is signed into the receipt and shown in the report. It " + "is optional. Nothing can be added to a step afterwards.";
+  if (body.sealed === true) return null;
+  const order = Array.isArray(args?.step_order) ? args.step_order : [];
+  const at = order.indexOf(args?.step);
+  if (at !== -1 && at === order.length - 2) {
+    return "Your next step, '" + order[at + 1] + "', is the last one, and it seals " + "this record. To keep what you found or decided, send it in " + "`attestation` ON THAT CALL, as a JSON object. `inputs`, including " + "inputs.result, is not kept. It is optional. Nothing can be added after " + "the last step. " + (at === 0 ? "Why the order matters: '" + order[1] + "' can be allowed only because this " + "step was allowed first. " : "Why the order matters: every step so far was allowed only because the one " + "before it had been allowed. ") + "The gate checks that before each step, not afterwards. A log written " + "afterwards can list the same steps, but cannot show that a missing one " + "would have been refused.";
+  }
+  if (args?.attestation != null) return null;
+  if (anchorOf(body) !== null) {
+    return "This step carried no `attestation`. To keep what you found or decided, " + "send it in `attestation` with your next step, as a JSON object. " + "`inputs`, including inputs.result, is not kept. It is optional.";
+  }
+  return "If a later step finds or decides something, such as a check result, an " + "approval or an amount, you can send it in `attestation` with that step, as " + "a JSON object. It is signed into the receipt and shown in the report. " + "`inputs`, including inputs.result, is not kept. It is optional. Nothing " + "can be added to a step afterwards.";
 }
 
 function safeNotice(fn, body, args) {
