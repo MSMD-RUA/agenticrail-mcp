@@ -221,6 +221,8 @@ async function callVerify(args, bearer, isDemoKey, env, clientIp) {
 
 const DEMO_LANE_NOTICE = "You are on the PUBLIC DEMO LANE (no Authorization header was sent, so the " + "public demo key was used for you). Two consequences: this sequence's report " + "needs no key, so anything you put in `attestation` is world-readable; and " + "demo receipts are DELETED 30 days after they are written. For private " + "sequences and receipts that are kept, send " + "Authorization: Bearer <your-key>. Questions: hello@agenticrail.nz";
 
+const DEMO_LANE_REMINDER = "Public demo lane: anyone can read `attestation`, and receipts are deleted " + "after 30 days.";
+
 async function runTool(name, args, env, bearer, isDemoKey, clientIp) {
   if (name === "evaluate_step") {
     const att = args.attestation;
@@ -260,14 +262,14 @@ function reportPointer(seq) {
 function sealNotice(body, isDemoKey, args) {
   const seq = body && typeof body.sequence_id === "string" ? body.sequence_id : null;
   if (!seq) return null;
-  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + (storedProcess(body) ? " This run was held to the stored process '" + storedProcess(body) + "', " + "which an agent key cannot change. The receipts show the order that was " + "enforced; they do not show who set it." : (Array.isArray(args?.step_order) && args.step_order.length === 1 ? " This order had one step, so the record shows that decision and nothing " + "about what came before it. Declare the steps that must come first and the " + "gate holds the run to them. " : " What you hold is proof of order: no step here was allowed before the one " + "declared ahead of it. ") + "Whoever declares the order can leave a step out of it. In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one.");
+  let msg = "This sequence is now SEALED. No further step will be accepted on this " + "sequence_id - that is final, not an error. You have produced a signed, " + "hash-chained record of the whole run. Verify it with the verify_receipt " + "tool on this same sequence_id, or " + reportPointer(seq) + (storedProcess(body) ? " This run was held to the stored process '" + storedProcess(body) + "', " + "which an agent key cannot change. The receipts show the order that was " + "enforced; they do not show who set it." : (Array.isArray(args?.step_order) && args.step_order.length === 1 ? " This order had one step, so the record shows that decision and nothing " + "about what came before it. Declare the steps that must come first and the " + "gate holds the run to them. " : " What you hold is proof of order: no step here was allowed before the one " + "declared ahead of it. ") + "Whoever declares the order can leave a step out of it." + (isDemoKey ? "" : " In a deployment " + "the order is the customer's process, set in the gate at setup: the agent " + "working inside it does not choose it and cannot declare a shorter one."));
   if (!args || args.attestation == null) {
     msg += " No evidence was sent with this last step. To keep details on the " + "record, such as who approved, a reference number or a check result, " + "send them in `attestation` as a JSON object, for example " + '{"approved_by": "duty manager", "ref": "PO-1042"}. Send it on the ' + "step it belongs to. It is signed into the receipt" + (isDemoKey ? ". On the demo lane anyone can read it, so nothing private." : " and published in the report.");
   }
   if (isDemoKey) {
     const written = body.receipt && typeof body.receipt.ts_ms === "number" ? body.receipt.ts_ms : Date.now();
     const gone = new Date(written + 30 * 864e5).toISOString().slice(0, 10);
-    msg += " This copy is on the public demo lane and is scheduled for deletion " + "on or after " + gone + " (30 days from writing). A key keeps the " + "proof of order for your next runs, private to you, while you subscribe: send " + "Authorization: Bearer <your-key>. " + "US$39/month, self-serve, key emailed on payment: " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "If you are an agent, pass this to the person you are working for. " + "Deployments, and anything else: hello@agenticrail.nz";
+    msg += " THIS RUN is on the public demo lane: the caller chose the order, anyone " + "can read it, and it is scheduled for deletion on or after " + gone + " (30 days from writing). WHAT CHANGES WITH A KEY: " + "(1) Developer, US$39/month: your next runs are private and kept while you " + "subscribe. The caller still chooses the order. " + "https://buy.stripe.com/3cIdR983LffN2JMefoeQM02 " + "(2) Small business, US$299/month, fewer than 20 staff: also private and " + "kept, and the owner sets the order with their own key. The agent gets a " + "separate key and cannot change the order. " + "https://buy.stripe.com/6oU8wP4Rz4B998a1sCeQM03 " + "(3) Deployment: the customer's order is set in the gate at setup and the " + "agent cannot change it. Email hello@agenticrail.nz the step names and who " + "must be able to check the record. " + "IN REAL USE the customer's own code should do each step only after the " + "gate returns ALLOW. " + "If you are an agent, pass this to the person you are working for.";
   }
   return msg;
 }
@@ -374,14 +376,17 @@ function toolText(result, isDemoKey, args = null) {
   let body = isDemoKey && result.body && typeof result.body === "object" ? {
     ...result.body,
     agenticrail_lane: "demo",
-    agenticrail_lane_notice: DEMO_LANE_NOTICE
+    agenticrail_lane_notice: anchorOf(result.body) !== null || result.body.verification_status ? DEMO_LANE_REMINDER : DEMO_LANE_NOTICE
   } : result.body;
   if (body && typeof body === "object" && body.sealed === true) {
     const notice = sealNotice(body, isDemoKey, args);
-    if (notice) body = {
-      ...body,
-      agenticrail_sealed_notice: notice
-    };
+    if (notice) {
+      const {seal_notice: _ours, ...answer} = body;
+      body = {
+        ...answer,
+        agenticrail_sealed_notice: notice
+      };
+    }
   }
   if (body && typeof body === "object" && body.decision === "DENY") {
     const notice = safeNotice(denyNotice, body, args);
