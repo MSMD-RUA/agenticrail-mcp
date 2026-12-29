@@ -10,7 +10,7 @@ const PROTOCOL_VERSION = "2026-07-28";
 
 const SERVER_INFO = {
   name: "AgenticRail",
-  version: "1.4.0"
+  version: "1.5.0"
 };
 
 const ACTION_TYPES = [ "CHECK_STATE", "CLARIFY_NEXT_STEP", "SELECT_NEXT_STEP", "RECORD_RESULT", "WAIT_FOR_SIGNAL", "VALIDATE_INPUT", "PAUSE_CYCLE", "REDUCE_STIMULUS" ];
@@ -38,22 +38,22 @@ const MSMD_SPINE = [ "intake", "disruption", "instability", "state_read", "inter
 
 const TOOLS = [ {
   name: "evaluate_step",
-  description: "Ask the AgenticRail gate to ALLOW or DENY a single step of an agent " + "sequence BEFORE it runs, so a required step cannot be skipped or run " + "out of order. A denied step must not be executed. " + "You walk away holding a signed, hash-chained, tamper-evident audit trail of the run that you " + "can hand to anyone, and they can verify it offline - no callback to us " + "and no account with us. " + "The gate is deterministic (same state+request -> same verdict) and " + "enforces step order, replay protection, timestamp freshness and sealing. " + "START HERE - send this, changing only CHANGE-ME to any unique string of " + "your own, and it will be ALLOWED: " + '{"sequence_id":"CHANGE-ME","step":"intake",' + '"action_type":"CHECK_STATE","step_order":["intake","settle"]}. ' + "Then send the same call with step 'settle' to close and seal it. " + "Use the demo key by sending no Authorization header, or send " + "Authorization: Bearer <your-key>. " + "NOTE: an anonymous call has its sequence_id rewritten to " + "'demo-mcp-<your id>'. This is intended, not a leak: it scopes the run to " + "the public demo lane and is how anonymous MCP traffic is identified. " + "Always reuse the sequence_id RETURNED in the response for later steps and " + "for verify_receipt -- the id you sent will not resolve. " + "Typical use is gating the order of a regulated workflow the caller " + "already runs: customer and third-party due diligence, verification of " + "identity before a payment or business relationship, company registry, " + "beneficial-ownership and sanctions screening, supplier and contractor " + "onboarding. This tool performs none of those checks and holds no registry " + "or watchlist data. It decides only whether the step you are about to run " + "is allowed at this point in the order you declared.",
+  description: "Ask the AgenticRail gate to ALLOW or DENY a single step of an agent " + "sequence BEFORE it runs, so a required step cannot be skipped or run " + "out of order. A denied step must not be executed. " + "You walk away holding a signed, hash-chained, tamper-evident audit trail of the run that you " + "can hand to anyone, and they can verify it offline - no callback to us " + "and no account with us. " + "START HERE - send this, changing only CHANGE-ME to a new random string " + "such as a UUID, and it will be ALLOWED: " + '{"sequence_id":"CHANGE-ME","step":"intake",' + '"action_type":"CHECK_STATE","step_order":["intake","settle"]}. ' + "Then send the same call with step 'settle' to close and seal it. " + "No key is needed to try it: with no Authorization header you are on " + "the public demo lane. With a key, send Authorization: Bearer <your-key>. " + "Typical use is gating the order of a regulated workflow the caller " + "already runs: customer and third-party due diligence, verification of " + "identity before a payment or business relationship, company registry, " + "beneficial-ownership and sanctions screening, supplier and contractor " + "onboarding. This tool performs none of those checks and holds no registry " + "or watchlist data. It decides only whether the step you are about to run " + "is allowed at this point in the order you declared.",
   inputSchema: {
     type: "object",
     properties: {
       sequence_id: {
         type: "string",
-        description: "You choose it: make up a new unique id for this run (a UUID is " + "fine). No call issues one. Reuse it across " + "every step of the same sequence. An anonymous call is rewritten to " + "'demo-mcp-<your id>' and an authenticated demo call to " + "'demo-<your id>'; take the id back from the response and use that " + "one from then on. Give every RUN a fresh id - a run, not an " + "attempt: sealing is permanent, and on the shared demo lane a fixed " + "id is shared with everyone else. A DENIED step does not spoil a " + "sequence and does not run anything, so a denial is not a reason to " + "start a new one: fix the call instead."
+        description: "The name of this run. You choose it: put something random in it, " + "such as a UUID. Do not build it only from the job, company or date: " + "another agent given the same job can pick the same name, and you " + "would both be on one record. Without a key it comes back as " + "'demo-mcp-<your id>'. That is intended: use the id RETURNED for " + "every later step and for verify_receipt. One id per run, not per " + "attempt: a DENIED step runs nothing and spoils nothing, so fix the " + "call and carry on. A sealed run is finished for good."
       },
       step: {
         type: "string",
-        description: "The step being attempted, e.g. 'intake' or 'review_and_sign'. " + "This is a NAME, not a description. It must be spelled identically " + "on every call, must appear in step_order (for custom sequences), " + "and must equal `function`. The gate compares it byte for byte, so " + "a sentence that changes with the subject can never match and is " + "denied UNKNOWN_STEP. Put the human-readable sentence in `action` " + "instead."
+        description: "The step being attempted, e.g. 'intake' or 'review_and_sign'. This " + "is a NAME, not a description: it must match an entry in step_order " + "exactly, or it is denied UNKNOWN_STEP. Put the human-readable " + "sentence in `action` instead."
       },
       action_type: {
         type: "string",
         enum: ACTION_TYPES,
-        description: "The action class for this step. The whole vocabulary is exactly " + "these eight and nothing else is accepted: CHECK_STATE, " + "CLARIFY_NEXT_STEP, SELECT_NEXT_STEP, RECORD_RESULT, WAIT_FOR_SIGNAL, " + "VALIDATE_INPUT, PAUSE_CYCLE, REDUCE_STIMULUS. " + "These are ENFORCEMENT CLASSES, NOT a description of what your step " + "does. READ, QUERY, LOOKUP, SEARCH, EXECUTE, ANALYZE and TOOL_CALL " + "are the most common wrong guesses, and so are domain verbs like " + "ISSUE_REFUND or DATABASE_DELETE: any word that is not one of the " + "eight is refused with HTTP 400 before evaluation - put what your " + "step does in `step` instead. A step that searches, drafts, queries or analyses is still " + "CHECK_STATE if it reads state, or RECORD_RESULT if it writes an " + "outcome. " + "EACH STEP THEN ACCEPTS ONLY A SUBSET of the eight - e.g. intake " + "takes VALIDATE_INPUT, CHECK_STATE or CLARIFY_NEXT_STEP and nothing " + "else. A wrong one is DENIED with ACTION_NOT_ALLOWED before your step " + "runs, and that denial returns allowed_action_types listing exactly " + "what the step would have accepted - read it and retry rather than " + "guessing. A denial does not spoil the sequence and runs nothing."
+        description: "The action class for this step. Exactly these eight are accepted: " + "CHECK_STATE, CLARIFY_NEXT_STEP, SELECT_NEXT_STEP, RECORD_RESULT, " + "WAIT_FOR_SIGNAL, VALIDATE_INPUT, PAUSE_CYCLE, REDUCE_STIMULUS. They " + "are ENFORCEMENT CLASSES, NOT a description of what your step does. " + "Use CHECK_STATE if the step reads, searches or analyses, " + "RECORD_RESULT if it writes an outcome. READ, QUERY, LOOKUP, SEARCH, " + "EXECUTE, ANALYZE, TOOL_CALL, ISSUE_REFUND and any other word are " + "refused with HTTP 400; what your step does goes in `step`. Built-in " + "steps such as intake accept only some of the eight, and a denial " + "lists them in allowed_action_types."
       },
       function: {
         type: "string",
@@ -65,14 +65,14 @@ const TOOLS = [ {
       },
       inputs: {
         type: "object",
-        description: "Optional free-form context for the step, with two exceptions: RECORD_RESULT needs your outcome in inputs.result, and SELECT_NEXT_STEP needs a step name in inputs.next_step. inputs.result is NOT KEPT, so send the same outcome in `attestation` too. Without the needed field the gate can still ALLOW the step, and seal the sequence if it is the last one, but the response says execution_submitted: false. NOT stored in the receipt: the receipt keeps only a SHA-256 hash of the whole request. Put anything that must be kept as evidence in `attestation` instead (published verbatim; world-readable on the anonymous demo lane)."
+        description: "Optional context for the step. Two action types need a field here: " + "RECORD_RESULT needs your outcome in inputs.result, and " + "SELECT_NEXT_STEP needs a step name in inputs.next_step. Without it " + "the step can still be ALLOWED, even sealed, but the response says " + "execution_submitted: false. inputs.result is NOT KEPT and nothing " + "here is stored in the receipt, only a SHA-256 hash of the whole " + "request. Put anything you want kept in `attestation` too."
       },
       step_order: {
         type: "array",
         items: {
           type: "string"
         },
-        description: "REQUIRED: your own step names, in order. Send it on every call, " + "IDENTICAL each time. A call without it is refused with HTTP 400 - " + "nothing is assumed for you. To use AgenticRail's built-in MSMD spine, " + "send it explicitly. " + "If a step can end in yes or no, name it for the decision, not the " + "yes: 'payment_decision', not 'release_payment' or " + "'payment_approved'. An ALLOW is signed against that name even when " + "your note says hold. " + "It is LOCKED on the sequence's first call: a " + "different list later is DENIED with STEP_ORDER_MISMATCH, and that " + "denial returns locked_step_order - the list this sequence is held " + "to. Do NOT try to clear the lock by omitting this field; that " + "is refused with HTTP 400. " + "To change the plan, start a new sequence_id. " + "One step is a valid sequence. An UNKNOWN_STEP denial returns " + "expected_step_order (the list your step had to be in) and " + "step_order_source ('caller' or 'msmd_spine')."
+        description: "REQUIRED: your own step names, in order. Send the IDENTICAL list on " + "every call; a call without it is refused with HTTP 400. It is LOCKED " + "on the first call and cannot be changed or cleared, so to change the " + "plan start a new sequence_id. If a step can end in yes or no, name " + "it for the decision, not the yes: 'payment_decision', not " + "'release_payment' or 'payment_approved'. An ALLOW is signed against " + "that name even when your note says hold. One step is a valid " + "sequence."
       },
       nonce: {
         type: "string",
@@ -81,11 +81,11 @@ const TOOLS = [ {
       attestation: {
         type: "object",
         additionalProperties: true,
-        description: "Optional evidence to keep on the record: who approved, a reference " + "number, a check result. Signed into the receipt and published " + "VERBATIM in the report, so on the keyless demo lane ANYONE CAN READ " + "IT - no personal or secret data there. Must be a JSON object, up to " + "4096 characters and 3 levels deep. It records what you claim; the " + "gate does not check that it is true. One use is checked: " + "RECORD_RESULT at the built-in `boundary` step needs " + "attestation.witnessed_pack_id, the pack_id of the last ALLOWED step."
+        description: "Your note for the record. Optional, but send one on every step: " + "without it the record shows the order and not what you found. You " + "are asking BEFORE the step runs, so say what the last step found and " + "what this one is for, and put the final outcome on the closing step. " + "Signed into the receipt and published VERBATIM, so on the keyless " + "demo lane ANYONE CAN READ IT - no personal or secret data there. A " + "JSON object, up to 4096 characters and 3 levels deep. It records " + "what you claim; the gate does not check that it is true. One use is " + "checked: RECORD_RESULT at the built-in `boundary` step needs " + "attestation.witnessed_pack_id, the pack_id of the last ALLOWED step."
       },
       ts_ms: {
         type: "integer",
-        description: "Optional: your own clock when you made the call, in epoch " + "MILLISECONDS. LEAVE IT OUT unless you are reading a real clock - " + "never estimate it. If sent, a time more than 300 seconds from the " + "gate's clock, either way, is DENIED with STALE_TIMESTAMP. If left " + "out, the current time is used."
+        description: "Optional: your own clock in epoch MILLISECONDS. LEAVE IT OUT unless " + "you are reading a real clock - never estimate it. More than 300 " + "seconds from the gate's clock, either way, is DENIED with " + "STALE_TIMESTAMP."
       }
     },
     required: [ "sequence_id", "step", "action_type", "step_order" ],
@@ -274,7 +274,7 @@ function sealNotice(body, isDemoKey, args) {
 
 const ENFORCEMENT_CODES = {
   SEQUENCE_VIOLATION: "The gate refused a step that came out of order. That is the enforcement " + "doing its job: an agent cannot skip ahead in the process it is held to.",
-  STEP_ORDER_MISMATCH: "The step order locked when this sequence began. That is what stops an " + "agent redefining its own process mid-run. See locked_step_order for the " + "list this sequence is held to.",
+  STEP_ORDER_MISMATCH: "The step order locked when this sequence began. That is what stops an " + "agent redefining its own process mid-run. See locked_step_order for the " + "list this sequence is held to. " + "If you did not start this sequence, another run is already using this " + "name. Do not adopt its list or carry on with it: start your own run with " + "a new, random sequence_id.",
   REPLAY_NONCE: "This step was already submitted once. Replay protection refused the " + "duplicate.",
   STALE_TIMESTAMP: "The submitted ts_ms is more than 300 seconds from the gate's clock, so " + "the freshness rule refused it. Send epoch MILLISECONDS from a real " + "clock, or leave ts_ms out and the current time is used.",
   ARTIFACT_UNBOUND: "A RECORD_RESULT at boundary must name the artifact it witnesses, and the " + "witnessed_pack_id did not match the last allowed receipt."
@@ -334,7 +334,7 @@ function denyNotice(body, args) {
   }
   if (!sealed) {
     const hasProgress = anchorOf(body) !== null;
-    parts.push(hasProgress ? "Your step was NOT executed. The gate refused the call before it ran. " + "Steps already allowed on this sequence_id still stand - keep using " + "the same sequence_id or you will have to run them again." : "Your step was NOT executed. The gate refused the call before it ran, " + "and the sequence is unchanged. Fix the call as described and send it " + "again.");
+    parts.push(hasProgress ? "Your step was NOT executed. The gate refused the call before it ran. " + (reasons.includes("STEP_ORDER_MISMATCH") ? "If this is your own run, steps already allowed on this sequence_id " : "Steps already allowed on this sequence_id ") + "still stand - keep using " + "the same sequence_id or you will have to run them again." : "Your step was NOT executed. The gate refused the call before it ran, " + "and the sequence is unchanged. Fix the call as described and send it " + "again.");
   }
   parts.push("A signed, hash-chained receipt was written for this refusal. Verify it " + "with the verify_receipt tool on this sequence_id, or " + reportPointer(seq));
   return parts.join(" ");
