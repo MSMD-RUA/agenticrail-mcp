@@ -219,7 +219,7 @@ async function callVerify(args, bearer, isDemoKey, env, clientIp) {
   };
 }
 
-const DEMO_LANE_NOTICE = "You are on the PUBLIC DEMO LANE (no Authorization header was sent, so the " + "public demo key was used for you). Two consequences: this sequence's report " + "needs no key, so anything you put in `attestation` is world-readable; and " + "demo receipts are DELETED 30 days after they are written. For private " + "sequences and receipts that are kept, send " + "Authorization: Bearer <your-key>. Questions: hello@agenticrail.nz";
+const DEMO_LANE_NOTICE = "You are on the PUBLIC DEMO LANE. No key was sent, which is fine for trying " + "it. Anyone can read this run, including `attestation`, and it is DELETED 30 " + "days after it is written. " + "Here the caller chooses the step order. With a key, runs are private and " + "kept while you subscribe, from US$39/month. On the small business plan " + "(US$299/month) or a deployment, the owner sets the order and the agent " + "cannot change it. Plans: https://agenticrail.nz/product/#price " + "Questions: hello@agenticrail.nz";
 
 const DEMO_LANE_REMINDER = "Public demo lane: anyone can read `attestation`, and receipts are deleted " + "after 30 days.";
 
