@@ -190,8 +190,19 @@ async function callEvaluate(args, bearer, env, isDemoKey, clientIp) {
 }
 
 async function callVerify(args, bearer, isDemoKey, env, clientIp) {
+  const id = args.sequence_id;
+  const tagged = tagDemoSequence(id, isDemoKey);
+  if (tagged === id) return fetchReport(id, bearer, isDemoKey, env, clientIp);
+  if (!id.startsWith("demo-")) return fetchReport(tagged, bearer, isDemoKey, env, clientIp);
+  const exact = await fetchReport(id, bearer, isDemoKey, env, clientIp);
+  if (exact.httpStatus !== 404) return exact;
+  const second = await fetchReport(tagged, bearer, isDemoKey, env, clientIp);
+  return second.httpStatus === 200 ? second : exact;
+}
+
+async function fetchReport(sequenceId, bearer, isDemoKey, env, clientIp) {
   const body = {
-    sequence_id: args.sequence_id,
+    sequence_id: sequenceId,
     format: "json"
   };
   if (!isDemoKey) body.key = bearer;
