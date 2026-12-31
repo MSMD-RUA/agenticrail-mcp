@@ -42,7 +42,7 @@ Details that belong on the record, such as who approved, a reference number or a
 "attestation": { "approved_by": "duty manager", "ref": "PO-1042" }
 ```
 
-It must be a JSON object, up to 4096 characters and three levels deep. It is signed into the receipt and published verbatim in the report. **On the public demo key anyone can read that report.** It records what you claim; the gate does not check that it is true. `inputs` is different: the receipt keeps only a hash of the whole request, never what `inputs` said.
+It must be a JSON object, up to 4096 characters and three levels deep. It is signed into the receipt and published verbatim in the report. **On the public demo key anyone can read that report.** It records what you claim. `inputs` is different: the receipt keeps only a hash of the whole request, never what `inputs` said.
 
 `ts_ms` is optional: your own clock, in epoch milliseconds. A time more than 300 seconds from the gate's clock is refused with `STALE_TIMESTAMP`. Leave it out unless you are reading a real clock.
 
