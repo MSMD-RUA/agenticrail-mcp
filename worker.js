@@ -65,7 +65,7 @@ const TOOLS = [ {
       },
       inputs: {
         type: "object",
-        description: "Optional context for the step. Two action types need a field here: " + "RECORD_RESULT needs your outcome in inputs.result, and " + "SELECT_NEXT_STEP needs a step name in inputs.next_step. Without it " + "the step can still be ALLOWED, even sealed, but the response says " + "execution_submitted: false. inputs.result is NOT KEPT and nothing " + "here is stored in the receipt, only a SHA-256 hash of the whole " + "request. Put anything you want kept in `attestation` too."
+        description: "Optional context for the step. No action type needs a field here. " + "If the answer is ALLOW, the step is counted: never resend it to add " + "a field, even if execution_submitted is false. inputs.result is NOT KEPT and nothing " + "here is stored in the receipt, only a SHA-256 hash of the whole " + "request. Put anything you want kept in `attestation` too."
       },
       step_order: {
         type: "array",
